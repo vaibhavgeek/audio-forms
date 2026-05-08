@@ -41,6 +41,14 @@
     "tsup": "^8.0.0",
     "typescript": "^5.4.0"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vaibhavgeek/audio-forms.git"
+  },
+  "homepage": "https://github.com/vaibhavgeek/audio-forms#readme",
+  "bugs": {
+    "url": "https://github.com/vaibhavgeek/audio-forms/issues"
+  },
   "keywords": [
     "audio",
     "forms",

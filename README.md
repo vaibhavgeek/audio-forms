@@ -3,7 +3,7 @@
 > Fill forms with voice. Powered by Gemini Live API.
 
 [![npm version](https://img.shields.io/npm/v/audio-forms.svg)](https://www.npmjs.com/package/audio-forms)
-[![license](https://img.shields.io/npm/l/audio-forms.svg)](https://github.com/voiceshop/audio-forms/blob/main/LICENSE)
+[![license](https://img.shields.io/npm/l/audio-forms.svg)](https://github.com/vaibhavgeek/audio-forms/blob/main/LICENSE)
 
 A React component that lets users fill out forms by speaking. Drop in `<AudioForm>` around your inputs, run the included server, and your forms fill themselves from voice.
 
@@ -205,7 +205,7 @@ Want to integrate `audio-forms` using an AI coding assistant? Copy the contents 
 ## Development
 
 ```bash
-git clone https://github.com/voiceshop/audio-forms
+git clone https://github.com/vaibhavgeek/audio-forms
 cd audio-forms
 npm install
 npm run build        # Build the package
