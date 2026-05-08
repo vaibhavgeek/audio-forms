@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>audio-forms demo</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, system-ui, sans-serif; background: #f8fafc; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+    .form-container { background: white; padding: 40px; border-radius: 12px; box-shadow: 0 4px 24px rgba(0,0,0,0.08); width: 100%; max-width: 480px; }
+    h1 { font-size: 1.5rem; margin-bottom: 8px; color: #1e293b; }
+    p.subtitle { color: #64748b; margin-bottom: 24px; font-size: 0.9rem; }
+    .field { margin-bottom: 16px; }
+    label { display: block; font-size: 0.85rem; font-weight: 500; color: #374151; margin-bottom: 4px; }
+    input, textarea { width: 100%; padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 1rem; outline: none; transition: border-color 0.2s; }
+    input:focus, textarea:focus { border-color: #3b82f6; }
+    textarea { resize: vertical; min-height: 80px; }
+    .status { position: fixed; top: 16px; right: 16px; padding: 8px 16px; border-radius: 20px; font-size: 0.8rem; font-weight: 500; }
+    .status-idle { background: #f1f5f9; color: #64748b; }
+    .status-connecting { background: #fef3c7; color: #92400e; }
+    .status-listening { background: #dcfce7; color: #166534; }
+    .status-error { background: #fee2e2; color: #991b1b; }
+    .mic-btn { position: fixed; bottom: 24px; right: 24px; width: 56px; height: 56px; border-radius: 50%; border: none; color: white; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(0,0,0,0.15); transition: background 0.2s, transform 0.1s; font-size: 24px; }
+    .mic-btn:hover { transform: scale(1.05); }
+    .mic-btn:active { transform: scale(0.95); }
+    .mic-idle { background: #3b82f6; }
+    .mic-listening { background: #ef4444; animation: pulse 1.5s infinite; }
+    @keyframes pulse { 0%, 100% { box-shadow: 0 4px 12px rgba(239,68,68,0.3); } 50% { box-shadow: 0 4px 24px rgba(239,68,68,0.6); } }
+  </style>
+</head>
+<body>
+  <div class="form-container">
+    <h1>Voice Form Demo</h1>
+    <p class="subtitle">Click the mic button and speak to fill out this form.</p>
+    <div class="field">
+      <label for="fullName">Full Name</label>
+      <input type="text" id="fullName" name="fullName" placeholder="Full Name" />
+    </div>
+    <div class="field">
+      <label for="email">Email</label>
+      <input type="email" id="email" name="email" placeholder="Email address" />
+    </div>
+    <div class="field">
+      <label for="phone">Phone</label>
+      <input type="tel" id="phone" name="phone" placeholder="Phone number" />
+    </div>
+    <div class="field">
+      <label for="address">Address</label>
+      <input type="text" id="address" name="address" placeholder="Street address" />
+    </div>
+    <div class="field">
+      <label for="dob">Date of Birth</label>
+      <input type="text" id="dob" name="dob" placeholder="Date of birth" />
+    </div>
+    <div class="field">
+      <label for="notes">Notes</label>
+      <textarea id="notes" name="notes" placeholder="Any additional notes"></textarea>
+    </div>
+  </div>
+
+  <div class="status status-idle" id="status">Idle</div>
+  <button class="mic-btn mic-idle" id="micBtn">🎤</button>
+
+  <script type="module">
+    // Inline client logic for the example (no build step needed)
+    const WS_URL = 'ws://localhost:3001';
+    const MODEL = 'gemini-3.1-flash-live-preview';
+
+    const statusEl = document.getElementById('status');
+    const micBtn = document.getElementById('micBtn');
+    let isActive = false;
+    let ws = null;
+    let audioContext = null;
+    let stream = null;
+    let workletNode = null;
+    let playbackCtx = null;
+    let nextPlayTime = 0;
+
+    function setStatus(s) {
+      statusEl.textContent = s.charAt(0).toUpperCase() + s.slice(1);
+      statusEl.className = 'status status-' + s;
+      if (s === 'listening') {
+        micBtn.className = 'mic-btn mic-listening';
+        micBtn.textContent = '⏹';
+      } else {
+        micBtn.className = 'mic-btn mic-idle';
+        micBtn.textContent = '🎤';
+      }
+    }
+
+    function getFields() {
+      const inputs = document.querySelectorAll('input[name], textarea[name], select[name]');
+      return Array.from(inputs).map(el => ({
+        name: el.getAttribute('name'),
+        label: el.getAttribute('placeholder') || el.getAttribute('name'),
+      }));
+    }
+
+    function updateField(name, value) {
+      const el = document.querySelector(`[name="${name}"]`);
+      if (el) {
+        el.value = value;
+        el.style.borderColor = '#22c55e';
+        setTimeout(() => { el.style.borderColor = '#d1d5db'; }, 1500);
+      }
+    }
+
+    function playAudio(base64) {
+      if (!playbackCtx) return;
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const pcm16 = new Int16Array(bytes.buffer);
+      const float32 = new Float32Array(pcm16.length);
+      for (let i = 0; i < pcm16.length; i++) float32[i] = pcm16[i] / 0x8000;
+
+      const buffer = playbackCtx.createBuffer(1, float32.length, 24000);
+      buffer.copyToChannel(float32, 0);
+      const source = playbackCtx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(playbackCtx.destination);
+      const now = playbackCtx.currentTime;
+      const start = Math.max(now, nextPlayTime);
+      source.start(start);
+      nextPlayTime = start + buffer.duration;
+    }
+
+    function handleMessage(event) {
+      try {
+        const data = JSON.parse(event.data);
+        if (data.toolCall?.functionCalls) {
+          for (const call of data.toolCall.functionCalls) {
+            if (call.name === 'update_form_field') {
+              updateField(call.args.fieldName, call.args.value);
+              ws.send(JSON.stringify({
+                toolResponse: {
+                  functionResponses: [{
+                    id: call.id,
+                    name: 'update_form_field',
+                    response: { success: true },
+                  }],
+                },
+              }));
+            }
+          }
+        }
+        if (data.serverContent?.modelTurn?.parts) {
+          for (const part of data.serverContent.modelTurn.parts) {
+            if (part.inlineData?.mimeType?.startsWith('audio/')) {
+              playAudio(part.inlineData.data);
+            }
+          }
+        }
+      } catch {}
+    }
+
+    async function start() {
+      setStatus('connecting');
+      const fields = getFields();
+
+      playbackCtx = new AudioContext({ sampleRate: 24000 });
+      nextPlayTime = 0;
+
+      ws = new WebSocket(WS_URL);
+      ws.onopen = () => {
+        const fieldList = fields.map(f => `${f.name} (${f.label})`).join(', ');
+        ws.send(JSON.stringify({
+          setup: {
+            model: `models/${MODEL}`,
+            generationConfig: { responseModalities: ['AUDIO'] },
+            systemInstruction: {
+              parts: [{ text: `You are a friendly form-filling assistant. Help the user fill out a form by asking for each field one at a time. Fields: ${fieldList}.
+
+IMPORTANT RULES FOR ACCURACY:
+- For names: After hearing a name, spell it back letter by letter and ask "Is that correct?" before calling update_form_field. If the user corrects you, use their correction.
+- For email addresses: Ask the user to spell it out letter by letter, including saying "at" for @ and "dot" for periods. Repeat it back before confirming.
+- For phone numbers: Read the number back digit by digit before confirming.
+- For any field where you're unsure of the spelling, ask the user to spell it out.
+- Only call update_form_field AFTER the user confirms the value is correct.
+- Be concise and natural. Move to the next field after confirmation.` }],
+            },
+            tools: [{
+              functionDeclarations: [{
+                name: 'update_form_field',
+                description: 'Update a form field with the value spoken by the user',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    fieldName: { type: 'string', description: `Field name, one of: ${fields.map(f => f.name).join(', ')}` },
+                    value: { type: 'string', description: 'The value for this field' },
+                  },
+                  required: ['fieldName', 'value'],
+                },
+              }],
+            }],
+          },
+        }));
+        startAudioCapture();
+        setStatus('listening');
+      };
+      ws.onmessage = handleMessage;
+      ws.onerror = () => setStatus('error');
+      ws.onclose = () => { if (isActive) stop(); };
+    }
+
+    const WORKLET_CODE = `
+      class P extends AudioWorkletProcessor {
+        constructor() { super(); this.buf = []; }
+        process(inputs) {
+          const ch = inputs[0][0];
+          if (!ch) return true;
+          for (let i = 0; i < ch.length; i++) this.buf.push(ch[i]);
+          if (this.buf.length >= 4096) {
+            this.port.postMessage(new Float32Array(this.buf));
+            this.buf = [];
+          }
+          return true;
+        }
+      }
+      registerProcessor('p', P);
+    `;
+
+    async function startAudioCapture() {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 16000 } });
+      const ctx = new AudioContext({ sampleRate: 16000 });
+      await ctx.resume();
+      audioContext = ctx;
+      const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' });
+      const url = URL.createObjectURL(blob);
+      await audioContext.audioWorklet.addModule(url);
+      URL.revokeObjectURL(url);
+      workletNode = new AudioWorkletNode(audioContext, 'p');
+      workletNode.port.onmessage = (e) => {
+        const float32 = e.data;
+        const pcm16 = new Int16Array(float32.length);
+        for (let i = 0; i < float32.length; i++) {
+          const s = Math.max(-1, Math.min(1, float32[i]));
+          pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        const bytes = new Uint8Array(pcm16.buffer);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        const b64 = btoa(bin);
+        if (ws?.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({
+            realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: b64 } },
+          }));
+        }
+      };
+      const source = audioContext.createMediaStreamSource(stream);
+      source.connect(workletNode);
+    }
+
+    function stop() {
+      workletNode?.disconnect();
+      stream?.getTracks().forEach(t => t.stop());
+      audioContext?.close();
+      playbackCtx?.close();
+      ws?.close();
+      ws = null; audioContext = null; stream = null; workletNode = null; playbackCtx = null;
+      setStatus('idle');
+      isActive = false;
+    }
+
+    window.onerror = (msg, src, line, col, err) => {
+      console.error('[audio-forms:client]', msg, src, line, col, err);
+      fetch('/log', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'error', msg: String(msg), src, line, col, stack: err?.stack }) }).catch(() => {});
+    };
+    window.onunhandledrejection = (e) => {
+      console.error('[audio-forms:client] Unhandled rejection:', e.reason);
+      fetch('/log', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'unhandledrejection', msg: String(e.reason), stack: e.reason?.stack }) }).catch(() => {});
+    };
+
+    micBtn.addEventListener('click', () => {
+      if (isActive) { stop(); } else { isActive = true; start(); }
+    });
+  </script>
+</body>
+</html>

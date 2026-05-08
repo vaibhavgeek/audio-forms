@@ -1,0 +1,123 @@
+# audio-forms
+
+A React + Node.js package for filling HTML forms via voice using the Gemini Live API.
+
+## How it works
+
+- A Node.js WebSocket server proxies audio between the browser and Google's Gemini Live API, keeping the API key secure on the server.
+- A React `<AudioForm>` component wraps your form inputs, adds a mic button, captures audio from the user's microphone, sends it to the server, and fills form fields when the model extracts values via function calling.
+
+## Installation
+
+```bash
+npm install audio-forms
+```
+
+## Server Setup
+
+Create a server file that runs the WebSocket proxy. The API key stays on the server and is never sent to the browser.
+
+```ts
+import { createAudioFormsServer } from 'audio-forms/server';
+
+createAudioFormsServer({
+  apiKey: process.env.GEMINI_API_KEY,
+  port: 3001,
+});
+```
+
+Run it with `node server.js` or `npx tsx server.ts`. It listens for WebSocket connections on the specified port and proxies them to the Gemini Live API.
+
+## Client Setup (React)
+
+Wrap your form inputs with `<AudioForm>`. Each input must have a `name` attribute — this is how the model knows which fields to fill.
+
+```tsx
+import { AudioForm } from 'audio-forms';
+
+function MyForm() {
+  return (
+    <AudioForm serverUrl="ws://localhost:3001">
+      <input name="fullName" placeholder="Full Name" />
+      <input name="email" placeholder="Email" type="email" />
+      <input name="phone" placeholder="Phone" type="tel" />
+      <input name="address" placeholder="Address" />
+      <textarea name="notes" placeholder="Notes" />
+    </AudioForm>
+  );
+}
+```
+
+When the user clicks the mic button, the model will conversationally ask for each field and fill them as the user speaks.
+
+## Props
+
+| Prop | Type | Default | Description |
+|------|------|---------|-------------|
+| `serverUrl` | `string` | (required) | WebSocket URL of your audio-forms server |
+| `model` | `string` | `"gemini-3.1-flash-live-preview"` | Gemini model to use |
+| `doubleCheck` | `boolean` | `false` | When true, model spells back names, asks user to spell emails, and reads back numbers before filling the field |
+| `thinkingLevel` | `"none" \| "low" \| "medium" \| "high"` | `"none"` | Controls how much internal reasoning the model does. Higher = more accurate but slower |
+| `onFieldUpdate` | `(fieldName: string, value: string) => void` | — | Called when a field is filled |
+| `onStatusChange` | `(status: AudioFormStatus) => void` | — | Called when status changes: `"idle"`, `"connecting"`, `"listening"`, `"processing"`, `"error"` |
+| `onError` | `(error: Error) => void` | — | Called on errors |
+
+## Examples
+
+### Basic usage
+```tsx
+<AudioForm serverUrl="ws://localhost:3001">
+  <input name="name" placeholder="Name" />
+  <input name="email" placeholder="Email" />
+</AudioForm>
+```
+
+### With double-check for accuracy
+```tsx
+<AudioForm serverUrl="ws://localhost:3001" doubleCheck={true}>
+  <input name="name" placeholder="Name" />
+  <input name="email" placeholder="Email" />
+</AudioForm>
+```
+
+### With thinking for complex forms
+```tsx
+<AudioForm serverUrl="ws://localhost:3001" doubleCheck={true} thinkingLevel="medium">
+  <input name="name" placeholder="Full Name" />
+  <input name="email" placeholder="Email" />
+  <input name="phone" placeholder="Phone" />
+  <input name="address" placeholder="Address" />
+  <input name="dob" placeholder="Date of Birth" />
+</AudioForm>
+```
+
+### With callbacks
+```tsx
+<AudioForm
+  serverUrl="ws://localhost:3001"
+  doubleCheck={true}
+  onFieldUpdate={(field, value) => console.log(`${field} = ${value}`)}
+  onStatusChange={(status) => console.log('Status:', status)}
+  onError={(err) => console.error(err)}
+>
+  <input name="name" placeholder="Name" />
+  <input name="email" placeholder="Email" />
+</AudioForm>
+```
+
+## Server Config
+
+```ts
+createAudioFormsServer({
+  apiKey: string,   // Your Gemini API key (required)
+  port?: number,    // WebSocket port (default: 3001)
+});
+```
+
+## How fields are detected
+
+The component scans its children for any `<input>`, `<textarea>`, or `<select>` elements with a `name` attribute. The `name` is used as the field identifier, and the `placeholder` (or `aria-label`) is used as the human-readable label the model sees.
+
+## Security
+
+The API key is only used server-side. The browser connects to your proxy server via WebSocket, and the proxy forwards messages to the Gemini Live API. The key is never exposed to the client.
